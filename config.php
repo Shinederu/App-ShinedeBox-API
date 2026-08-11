@@ -110,7 +110,7 @@ load_dotenv($projectRoot . '/auth/.env');
 load_dotenv($workspaceRoot . '/API/auth/.env');
 
 $BASE_URL = env('BASE_URL', 'https://box.shinederu.ch');
-$AUTH_PORTAL_URL = env('AUTH_PORTAL_URL', 'https://auth.shinederu.ch');
+$AUTH_PORTAL_URL = env('AUTH_PORTAL_URL', 'https://shinederu.ch/');
 $AUTH_API_BASE = env('AUTH_API_BASE', 'https://api.shinederu.ch/auth/');
 $BOX_API_BASE = env('BOX_API_BASE', 'https://api.shinederu.ch/box');
 

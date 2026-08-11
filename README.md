@@ -7,7 +7,13 @@ stockage physique hors webroot, des liens publics, des compteurs de
 telechargement et du controle d'acces metier.
 
 Le code projet stable est `box`. Il est utilise dans les permissions, les logs,
-les topics recommandes et la documentation.
+et la documentation.
+
+## Statut produit
+
+ShinedeBox API est maintenue a la demande avec le frontend. Elle evolue
+uniquement pour un besoin concret du service de fichiers, sans roadmap backend
+autonome. Choisir le plus petit contrat et le plus petit stockage suffisants.
 
 ## Repo et deploiement
 
@@ -286,47 +292,10 @@ Sources de resynchronisation HTTP:
 - `GET https://api.shinederu.ch/box/share.php?id=<file_id>`
 - `GET https://api.shinederu.ch/box/share.php?token=<token>`
 
-Si un temps reel est ajoute plus tard, Mercure doit porter des evenements ou
-snapshots, jamais des commandes critiques. Toute commande reste HTTP.
-
-Topics recommandes:
-
-```text
-https://api.shinederu.ch/box/topics/files
-https://api.shinederu.ch/box/topics/files/{public_id}
-```
-
-Types recommandes:
-
-```text
-box.file.created
-box.file.renamed
-box.file.deleted
-box.share.created
-box.share.revoked
-box.file.downloaded
-```
-
-Payload inter-projets recommande si necessaire:
-
-```json
-{
-  "schema_version": 1,
-  "type": "box.file.created",
-  "source": "box",
-  "target": "broadcast",
-  "occurred_at": "2026-06-26T12:00:00Z",
-  "actor": {
-    "user_id": 1
-  },
-  "resource": {
-    "type": "file",
-    "id": 123
-  },
-  "data": {},
-  "trace_id": "optional-correlation-id"
-}
-```
+HTTP reste la source de verite et suffit au besoin actuel. Ne pas ajouter de
+temps reel sans besoin explicite et observe. Si ce besoin apparait, definir les
+topics et evenements au moment de la decision; les commandes critiques restent
+dans tous les cas en HTTP.
 
 ## Dependances inter-projets
 
@@ -355,7 +324,7 @@ Variables principales:
 
 - `BASE_URL`: base publique frontend, par defaut `https://box.shinederu.ch`.
 - `BOX_API_BASE`: base publique API, par defaut `https://api.shinederu.ch/box`.
-- `AUTH_PORTAL_URL`: portail auth, par defaut `https://auth.shinederu.ch`.
+- `AUTH_PORTAL_URL`: portail auth, par defaut `https://shinederu.ch/`.
 - `AUTH_API_BASE`: API Auth, par defaut `https://api.shinederu.ch/auth/`.
 - `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASS`.
 - `BOX_DB_TYPE`, `BOX_DB_HOST`, `BOX_DB_PORT`, `BOX_DB_NAME`, `BOX_DB_USER`,
@@ -422,8 +391,8 @@ Chaque entree ajoute la date ISO, le type d'exception, le message et la position
 source. Les evenements de telechargement sont traces en DB dans
 `box_download_events`.
 
-Si des integrations inter-projets sont ajoutees plus tard, ajouter un
-`trace_id` ou `request_id` relie aux logs API et evenements Mercure.
+Aucune integration inter-projets n'est planifiee. Si un besoin explicite ouvre
+un contrat, ajouter un `trace_id` ou `request_id` aux logs concernes.
 
 ## Verifications
 

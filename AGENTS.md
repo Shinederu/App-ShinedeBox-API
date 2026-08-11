@@ -18,6 +18,12 @@ frontend ou si une analyse de dependance est necessaire sans modification.
 Backend PHP de ShinedeBox, code projet stable `box`. Le runtime public est
 `P:\PROD\API\box`, expose sous `https://api.shinederu.ch/box/`.
 
+## Statut produit
+
+ShinedeBox API est maintenue a la demande. Intervenir pour un besoin concret et
+borne, sans roadmap backend autonome. Ne pas ajouter endpoint, table, temps
+reel ou dependance durable sans justification explicite.
+
 ## Perimetre strict
 
 Modifier uniquement:
