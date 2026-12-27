@@ -6,12 +6,21 @@ require __DIR__ . '/services/BoxFileService.php';
 
 try {
     $auth = require_admin();
-    rate_limit('upload', 30, 60);
 
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         json_error('Methode non autorisee.', 405);
     }
 
+    if (isset($_POST['upload'])) {
+        require_once __DIR__ . '/services/ChunkUploadService.php';
+        $owner = (int)$auth['user']['id'];
+        if (($_POST['offset'] ?? '') === '0') {
+            rate_limit('start_' . $owner, 60, 60);
+        }
+        $chunk = new ChunkUploadService(new BoxFileService());
+        json_success($chunk->receive($_POST, $_FILES['chunk'] ?? [], $auth));
+    }
+    rate_limit('upload', 30, 60);
     if (!isset($_FILES['files'])) {
         json_error('Aucun fichier recu.', 400);
     }
@@ -40,7 +49,7 @@ try {
             $results[] = [
                 'name' => (string)$entry['name'],
                 'success' => false,
-                'error' => $exception->getMessage(),
+                'error' => $exception instanceof InvalidArgumentException ? $exception->getMessage() : 'Envoi impossible.',
             ];
         }
     }

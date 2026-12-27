@@ -10,7 +10,7 @@ try {
 
     $service = new BoxFileService();
     json_success([
-        'files' => $service->listFiles(),
+        'files' => $service->listFiles(($_GET['view'] ?? '') === 'trash'),
         'stats' => $service->stats(),
     ]);
 } catch (Throwable $exception) {

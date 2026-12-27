@@ -22,7 +22,11 @@ try {
     }
 
     $path = $service->physicalPath($file);
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+        json_error('Méthode non autorisée.', 405);
+    }
     $service->recordDownload($file, $auth);
+    header('Cache-Control: private, no-store');
 
     $filename = str_replace(["\r", "\n", '"'], '', (string)$file['name']);
     $fallbackFilename = preg_replace('/[^\x20-\x7E]/', '_', $filename) ?: 'download';

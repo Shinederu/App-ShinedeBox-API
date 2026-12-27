@@ -67,7 +67,7 @@ Toutes les reponses JSON de succes exposent l'enveloppe commune:
 }
 ```
 
-Pour compatibilite avec le frontend statique actuel, les champs utiles restent
+Pour compatibilite avec le client historique, les champs utiles restent
 aussi exposes au premier niveau (`files`, `stats`, `share`, etc.).
 
 Les erreurs suivent:
@@ -127,7 +127,7 @@ Les erreurs suivent:
 `POST /box/delete.php`
 
 - Permission: `box.files.manage`.
-- Body JSON, form ou query:
+- Body JSON ou form, en POST seulement.
 
 ```json
 {
@@ -210,8 +210,7 @@ Regles:
 
 - Un utilisateur non authentifie recoit `401`.
 - Un utilisateur authentifie sans permission recoit `403`.
-- Si `users.is_banned` existe et vaut vrai, la session Box est supprimee et
-  l'utilisateur est traite comme non authentifie.
+- ShinedeSession refuse les sessions expirées et les comptes bannis en lecture seule. Auth gère les révocations.
 - Les anciens roles (`users.role`) ne servent pas de contrat metier.
 
 Modele d'acces actuel:
@@ -224,7 +223,7 @@ Modele d'acces actuel:
 
 ## Base de donnees
 
-Instance: MySQL `8.0`, schema partage `ShinedeCore`.
+MySQL 8.4 pendant la transition. PostgreSQL 18 avec les schémas box et socle après bascule.
 
 Migration source:
 
@@ -301,7 +300,7 @@ dans tous les cas en HTTP.
 
 - `Module-Auth-API`: sessions et utilisateurs.
 - `Module-ShinedeCore-PHP`: permissions centralisees.
-- `App-ShinedeBox`: frontend statique consommateur.
+- `App-ShinedeBox`: frontend Vue.
 
 Regle de perimetre: une tache API ShinedeBox ne modifie pas ces projets voisins.
 Si un probleme semble venir d'Auth, Core ou d'un autre projet, documenter le
@@ -481,8 +480,7 @@ https://box.shinederu.ch/s/<token>/<nom-du-fichier>
 
 - L'ancien format `https://box.shinederu.ch/?share=<token>` reste gere cote
   frontend.
-- Le frontend actuel lit les champs top-level; garder cette compatibilite tant
-  que `script.js` n'a pas migre vers `data`.
+- Le client Vue lit `data`. Les champs historiques sont conservés pour les clients antérieurs.
 - Aucun changement destructif de donnees ne doit etre fait sans demande
   explicite.
 - Aucune integration Corelink, Wake, Arcadia ou UniFi n'existe actuellement.
@@ -491,9 +489,17 @@ https://box.shinederu.ch/s/<token>/<nom-du-fichier>
 
 - Bibliotheque commune seulement, pas d'espace prive par utilisateur.
 - Pas de dossiers, tags ou descriptions editables via API publique.
-- Pas d'endpoint de restauration des soft deletes.
 - Pas de suppression physique automatisee documentee.
 - Pas de quotas par utilisateur.
 - Pas de scan antivirus integre.
 - Pas de temps reel Mercure.
-- Pas de tests automatises.
+
+## Transition et reprise
+
+Déployer d’abord les services communs ShinedeDatabase et ShinedeSession. L’API sélectionne le profil fixe `box` et conserve MySQL sans montage de secrets PostgreSQL. Les sessions sont lues dans `socle`.
+
+Le paramètre `view=trash` de `list.php` liste les fichiers supprimés. `POST delete.php` avec `{id, action: "restore"}` contrôle la taille et le SHA-256, puis invalide les liens sous verrou dans la même transaction que la restauration. La mise en corbeille révoque déjà les liens. Le compte des téléchargements et l’autorisation du lien sont validés ensemble au moment de servir le fichier.
+
+`upload.php` conserve `files[]` et accepte en multipart `upload` (32 chiffres hexadécimaux), `name`, `total`, `offset`, `sha256` et `chunk` (1 Mio, dernier bloc éventuellement plus court). La réponse donne `offset` et, une fois terminé, `file`. Prévoir une limite HTTP et PHP supérieure à 1 Mio et un délai suffisant pour la vérification du fichier final. `UPLOAD_DIR` et le dossier frère `.incoming` doivent être hors webroot, sur le même volume et accessibles en écriture à PHP. Les blocs abandonnés ne sont pas automatiquement purgés.
+
+Après restauration d’une ancienne sauvegarde hors ligne, exécuter `sql/restore-postgresql.sql` ou `sql/restore-mysql.sql` avant de réouvrir les routes. Tous les liens sont désactivés car les révocations ultérieures à la sauvegarde sont inconnues. Lors d’une simple copie de migration, comparer les liens à la source sans exécuter ce script. Pour contrôler tous les fichiers, y compris la corbeille, envoyer le tableau JSON des colonnes `storage_path,size_bytes,checksum_sha256` de `box_files` à l’entrée standard de `php tools/verify-storage.php CHEMIN_FILES`. Exiger un code zéro et un nombre de fichiers contrôlés identique au décompte source. Les tests multi-moteurs sont lancés par `App-ShinedeWake-API/tests/database-suite.ps1`.

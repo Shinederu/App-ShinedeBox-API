@@ -61,8 +61,7 @@ demande explicite.
 
 - API publique: `https://api.shinederu.ch/box/`.
 - Auth commune via `auth_sessions`, `users` et cookie `sid`.
-- Un utilisateur banni (`users.is_banned`) est refuse et sa session Box est
-  supprimee si la colonne existe.
+- ShinedeSession refuse les comptes bannis. Auth révoque les sessions.
 - Permission stable: `box.files.manage`.
 - Service permissions:
   `Module-ShinedeCore-PHP\services\ProjectAccessService.php`.

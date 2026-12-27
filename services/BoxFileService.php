@@ -10,8 +10,9 @@ class BoxFileService
         $this->db = $db ?? db();
     }
 
-    public function listFiles(): array
+    public function listFiles(bool $trash = false): array
     {
+        $state = $trash ? 'IS NOT NULL' : 'IS NULL';
         $stmt = $this->db->query(
             "SELECT f.*,
                     u.username AS owner_username,
@@ -22,7 +23,7 @@ class BoxFileService
                 AND s.is_active = 1
                 AND (s.expires_at IS NULL OR s.expires_at > NOW())
                 AND (s.max_downloads IS NULL OR s.download_count < s.max_downloads)
-             WHERE f.deleted_at IS NULL
+             WHERE f.deleted_at $state
              GROUP BY f.id, u.username
              ORDER BY f.created_at DESC, f.id DESC"
         );
@@ -59,8 +60,6 @@ class BoxFileService
 
     public function createFromUpload(array $file, array $auth): array
     {
-        global $MAX_FILE_MB;
-
         $originalName = (string)($file['name'] ?? '');
         $tmp = (string)($file['tmp_name'] ?? '');
         $error = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
@@ -72,6 +71,27 @@ class BoxFileService
         if (!is_uploaded_file($tmp)) {
             throw new InvalidArgumentException('Fichier invalide.');
         }
+        return $this->store($tmp, $originalName, $size, $auth);
+    }
+
+    /** Called only for a private, locked staging file by ChunkUploadService. */
+    public function finishUpload(string $tmp, string $name, int $size, array $auth, string $publicId): array
+    {
+        return $this->store($tmp, $name, $size, $auth, $publicId);
+    }
+
+    public function uploadedFile(string $publicId): ?array
+    {
+        $stmt = $this->db->prepare('SELECT id FROM box_files WHERE public_id = :id');
+        $stmt->execute(['id' => $publicId]);
+        $id = $stmt->fetchColumn();
+        return $id === false ? null : $this->getFileById((int)$id);
+    }
+
+    private function store(string $tmp, string $originalName, int $size, array $auth, ?string $receipt = null): array
+    {
+        global $MAX_FILE_MB;
+
         if ($size <= 0) {
             throw new InvalidArgumentException('Fichier vide.');
         }
@@ -96,6 +116,10 @@ class BoxFileService
             throw new InvalidArgumentException('MIME non autorise.');
         }
 
+        if (filesize($tmp) !== $size || !($checksum = hash_file('sha256', $tmp))) {
+            throw new RuntimeException('Le fichier reçu est incomplet.');
+        }
+        $publicId = $receipt ?? $this->createUniquePublicId();
         $stored = unique_filename($ext);
         $dest = storage_path($stored);
         $dir = dirname($dest);
@@ -103,13 +127,11 @@ class BoxFileService
             @mkdir($dir, 0775, true);
         }
 
-        if (!@move_uploaded_file($tmp, $dest)) {
+        if (!($receipt === null ? @move_uploaded_file($tmp, $dest) : @rename($tmp, $dest))) {
             throw new RuntimeException('Echec d ecriture du fichier.');
         }
 
         @chmod($dest, 0640);
-        $checksum = @hash_file('sha256', $dest) ?: null;
-        $publicId = $this->createUniquePublicId();
 
         try {
             $stmt = $this->db->prepare(
@@ -118,7 +140,7 @@ class BoxFileService
                    size_bytes, checksum_sha256, storage_path)
                  VALUES
                   (:public_id, :owner_user_id, :original_name, :display_name, :stored_name, :extension, :mime_type,
-                   :size_bytes, :checksum_sha256, :storage_path)"
+                   :size_bytes, :checksum_sha256, :storage_path)" . ($this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql' ? ' RETURNING id' : '')
             );
             $stmt->execute([
                 'public_id' => $publicId,
@@ -133,11 +155,15 @@ class BoxFileService
                 'storage_path' => $stored,
             ]);
         } catch (Throwable $exception) {
-            @unlink($dest);
+            if ($receipt !== null) {
+                @rename($dest, $tmp);
+            } else {
+                @unlink($dest);
+            }
             throw $exception;
         }
 
-        return $this->getFileById((int)$this->db->lastInsertId());
+        return $this->getFileById((int)($this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql' ? $stmt->fetchColumn() : $this->db->lastInsertId()));
     }
 
     public function renameFile(int $id, string $name): array
@@ -164,14 +190,46 @@ class BoxFileService
 
     public function deleteFile(int $id): void
     {
-        $file = $this->getFileById($id);
-        $stmt = $this->db->prepare(
-            "UPDATE box_files
-             SET deleted_at = NOW()
-             WHERE id = :id
-               AND deleted_at IS NULL"
-        );
-        $stmt->execute(['id' => $file['id']]);
+        $this->setTrash($id, true);
+    }
+
+    public function restoreFile(int $id): array
+    {
+        $this->setTrash($id, false);
+        return $this->getFileById($id);
+    }
+
+    private function setTrash(int $id, bool $trash): void
+    {
+        $this->db->beginTransaction();
+        try {
+            $lock = $this->db->prepare(
+                'SELECT storage_path, size_bytes, checksum_sha256, deleted_at FROM box_files WHERE id = :id FOR UPDATE'
+            );
+            $lock->execute(['id' => $id]);
+            $row = $lock->fetch();
+            if (!$row || ($row['deleted_at'] === null) !== $trash) {
+                throw new InvalidArgumentException('Fichier introuvable dans cette vue.');
+            }
+            if (!$trash) {
+                $path = $this->physicalPath($row);
+                if (!$row['checksum_sha256'] || !hash_equals($row['checksum_sha256'], (string)hash_file('sha256', $path))) {
+                    throw new InvalidArgumentException('Fichier altéré ou empreinte absente. Restauration refusée.');
+                }
+            }
+            // Also revoke pre-upgrade links on restore, including links created before the trash feature.
+            $this->db->prepare('UPDATE box_shares SET is_active = 0 WHERE file_id = :id AND is_active = 1')
+                ->execute(['id' => $id]);
+            $value = $trash ? 'CURRENT_TIMESTAMP' : 'NULL';
+            $this->db->prepare("UPDATE box_files SET deleted_at = $value, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                ->execute(['id' => $id]);
+            $this->db->commit();
+        } catch (Throwable $exception) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            throw $exception;
+        }
     }
 
     public function getFileById(int $id): array
@@ -228,8 +286,8 @@ class BoxFileService
         $stmt = $this->db->prepare(
             "INSERT INTO box_shares
               (file_id, token, expires_at, max_downloads, created_by_user_id)
-             VALUES
-              (:file_id, :token, :expires_at, :max_downloads, :created_by_user_id)"
+             SELECT id, :token, :expires_at, :max_downloads, :created_by_user_id
+             FROM box_files WHERE id = :file_id AND deleted_at IS NULL FOR UPDATE"
         );
         $stmt->execute([
             'file_id' => $fileId,
@@ -320,12 +378,25 @@ class BoxFileService
 
         $this->db->beginTransaction();
         try {
-            $this->db->prepare("UPDATE box_files SET download_count = download_count + 1 WHERE id = :id")
-                ->execute(['id' => $fileId]);
+            $reserve = $this->db->prepare(
+                "UPDATE box_files SET download_count = download_count + 1 WHERE id = :id AND deleted_at IS NULL"
+            );
+            $reserve->execute(['id' => $fileId]);
+            if ($reserve->rowCount() !== 1) {
+                throw new InvalidArgumentException('Fichier indisponible.');
+            }
 
             if ($shareId !== null) {
-                $this->db->prepare("UPDATE box_shares SET download_count = download_count + 1 WHERE id = :id")
-                    ->execute(['id' => $shareId]);
+                $claim = $this->db->prepare(
+                    "UPDATE box_shares SET download_count = download_count + 1
+                     WHERE id = :id AND file_id = :file AND is_active = 1
+                       AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+                       AND (max_downloads IS NULL OR download_count < max_downloads)"
+                );
+                $claim->execute(['id' => $shareId, 'file' => $fileId]);
+                if ($claim->rowCount() !== 1) {
+                    throw new InvalidArgumentException('Lien révoqué, expiré ou épuisé.');
+                }
             }
 
             $this->db->prepare(
@@ -351,7 +422,8 @@ class BoxFileService
     public function physicalPath(array $file): string
     {
         $path = storage_path((string)$file['storage_path']);
-        if (!is_file($path)) {
+        $size = (int)($file['size_bytes'] ?? $file['size'] ?? -1);
+        if (!is_file($path) || is_link($path) || filesize($path) !== $size) {
             throw new RuntimeException('Fichier physique introuvable.');
         }
 
@@ -379,6 +451,7 @@ class BoxFileService
             'active_share_count' => (int)($row['active_share_count'] ?? 0),
             'owner_user_id' => $row['owner_user_id'] !== null ? (int)$row['owner_user_id'] : null,
             'owner_username' => $row['owner_username'] !== null ? (string)$row['owner_username'] : null,
+            'deleted_at' => $row['deleted_at'] ?? null,
             'created_at' => (string)$row['created_at'],
             'updated_at' => (string)$row['updated_at'],
             'mtime' => strtotime((string)$row['updated_at']) ?: time(),

@@ -18,6 +18,7 @@ if ($coreServicePath === null) {
 }
 
 require_once $coreServicePath;
+require_once dirname($coreServicePath) . '/ShinedeSession.php';
 
 function load_dotenv(string $path): void
 {
@@ -105,9 +106,14 @@ $workspaceRoot = realpath(__DIR__ . '/../../../') ?: dirname(__DIR__, 3);
 
 // Optional box-specific env (folder-local), then shared auth env as fallback.
 load_dotenv(__DIR__ . '/.env');
-load_dotenv($projectRoot . '/auth/.env');
-// Extra fallback for multi-repo workspace path.
-load_dotenv($workspaceRoot . '/API/auth/.env');
+// Only the transitional MySQL installation still shares a local dotenv.
+if (!is_dir('/run/secrets/shinede')) {
+    load_dotenv($projectRoot . '/auth/.env');
+    load_dotenv($workspaceRoot . '/API/auth/.env');
+}
+
+
+date_default_timezone_set(env('APP_TIMEZONE', 'Europe/Zurich'));
 
 $BASE_URL = env('BASE_URL', 'https://box.shinederu.ch');
 $AUTH_PORTAL_URL = env('AUTH_PORTAL_URL', 'https://shinederu.ch/');
@@ -127,7 +133,7 @@ $DB_USER = env_any(['BOX_DB_USER', 'DB_USER', 'MQ_DB_USER'], 'root');
 $DB_PASS = env_any(['BOX_DB_PASS', 'DB_PASS', 'MQ_DB_PASS'], '');
 $DB_PORT = env_any(['BOX_DB_PORT', 'DB_PORT', 'MQ_DB_PORT'], '3306');
 
-if (!str_starts_with($UPLOAD_DIR, DIRECTORY_SEPARATOR)) {
+if (!str_starts_with($UPLOAD_DIR, '/') && !preg_match('~^[a-z]:[\\\\/]~i', $UPLOAD_DIR)) {
     $UPLOAD_DIR = $projectRoot . DIRECTORY_SEPARATOR . $UPLOAD_DIR;
 }
 
@@ -139,6 +145,7 @@ function json_response(int $status, array $data): void
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
@@ -163,7 +170,7 @@ function json_error(string $message, int $status = 400, array $extra = []): void
 
 function handle_api_exception(Throwable $exception): void
 {
-    $message = '[box] ' . get_class($exception) . ': ' . $exception->getMessage()
+    $message = '[box] ' . get_class($exception) . ' (' . $exception->getCode() . ')'
         . ' in ' . $exception->getFile() . ':' . $exception->getLine();
     error_log($message);
     box_error_log($message);
@@ -212,11 +219,15 @@ function db(): PDO
 
     global $DB_TYPE, $DB_HOST, $DB_NAME, $DB_USER, $DB_PASS, $DB_PORT;
 
-    $dsn = sprintf('%s:host=%s;port=%s;dbname=%s;charset=utf8mb4', $DB_TYPE, $DB_HOST, $DB_PORT, $DB_NAME);
-    $pdo = new PDO($dsn, $DB_USER, $DB_PASS, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => false,
+    $core = dirname(__DIR__) . '/core/database/ShinedeDatabase.php';
+    require_once is_file($core) ? $core : dirname(__DIR__) . '/Module-ShinedeCore-PHP/database/ShinedeDatabase.php';
+    $pdo = ShinedeDatabase::connect('box', [
+        'DB_TYPE' => $DB_TYPE,
+        'DB_HOST' => $DB_HOST,
+        'DB_PORT' => $DB_PORT,
+        'DB_NAME' => $DB_NAME,
+        'DB_USER' => $DB_USER,
+        'DB_PASS' => $DB_PASS,
     ]);
 
     return $pdo;
@@ -240,32 +251,6 @@ function get_session_id(): ?string
     return null;
 }
 
-function users_has_column(PDO $pdo, string $column): bool
-{
-    static $columns = [];
-    if (array_key_exists($column, $columns)) {
-        return $columns[$column];
-    }
-
-    $stmt = $pdo->prepare(
-        "SELECT 1
-         FROM INFORMATION_SCHEMA.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE()
-           AND TABLE_NAME = 'users'
-           AND COLUMN_NAME = :column
-         LIMIT 1"
-    );
-    $stmt->execute(['column' => $column]);
-    $columns[$column] = (bool)$stmt->fetch();
-
-    return $columns[$column];
-}
-
-function users_has_is_admin_column(PDO $pdo): bool
-{
-    return users_has_column($pdo, 'is_admin');
-}
-
 function get_current_auth_state(): array
 {
     global $AUTH_PORTAL_URL, $AUTH_API_BASE;
@@ -285,27 +270,8 @@ function get_current_auth_state(): array
 
     $pdo = db();
 
-    $isAdminSelect = users_has_is_admin_column($pdo) ? 'u.is_admin' : 'NULL AS is_admin';
-    $isBannedSelect = users_has_column($pdo, 'is_banned') ? 'u.is_banned' : '0 AS is_banned';
-    $sql = "SELECT u.id, u.username, u.email, u.role, {$isAdminSelect}, {$isBannedSelect}
-            FROM auth_sessions s
-            INNER JOIN users u ON u.id = s.user_id
-            WHERE s.id = :sid
-              AND s.expires_at > NOW()
-            LIMIT 1";
-
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute(['sid' => $sid]);
-    $row = $stmt->fetch();
-
-    if (!$row || empty($row['id'])) {
-        return $empty;
-    }
-
-    if (to_bool($row['is_banned'] ?? false)) {
-        $delete = $pdo->prepare('DELETE FROM auth_sessions WHERE id = :sid');
-        $delete->execute(['sid' => $sid]);
-
+    $row = ShinedeSession::account($pdo, $sid, true);
+    if ($row === null) {
         return $empty;
     }
 
@@ -374,7 +340,7 @@ function rate_limit(string $key, int $limit, int $windowSeconds): void
 
 function is_ascii_name(string $name): bool
 {
-    if ($name === '' || preg_match('/[\\\/\x00-\x1F\x7F]/', $name)) {
+    if ($name === '' || preg_match('~[\\\\/\x00-\x1F\x7F]~', $name)) {
         return false;
     }
 
@@ -388,7 +354,7 @@ function is_safe_display_name(string $name): bool
         return false;
     }
 
-    return !preg_match('/[\\\/\x00-\x1F\x7F]/u', $name);
+    return !preg_match('~[\\\\/\x00-\x1F\x7F]~u', $name);
 }
 
 function get_ext(string $name): string
@@ -487,6 +453,10 @@ function random_share_token(): string
 function storage_path(string $stored): string
 {
     global $UPLOAD_DIR;
+
+    if ($stored === '' || $stored === '.' || $stored === '..' || preg_match('~[\\\\/:\x00-\x1f]~', $stored)) {
+        throw new InvalidArgumentException('Chemin de stockage incorrect.');
+    }
 
     return rtrim($UPLOAD_DIR, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $stored;
 }
