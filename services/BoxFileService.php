@@ -28,7 +28,29 @@ class BoxFileService
              ORDER BY f.created_at DESC, f.id DESC"
         );
 
-        return array_map(fn(array $row): array => $this->mapFile($row), $stmt->fetchAll() ?: []);
+        $files = [];
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $files[] = $this->mapFile($row);
+        }
+        return $files;
+    }
+
+    public function listing(bool $trash = false): array
+    {
+        $files = $this->listFiles($trash);
+        if ($trash) {
+            // Even in the trash view the dashboard describes live files only.
+            return ['files' => $files, 'stats' => $this->stats()];
+        }
+
+        // The unpaginated listing already contains all the required counters.
+        $stats = ['file_count' => count($files), 'total_size' => 0, 'total_downloads' => 0, 'active_share_count' => 0];
+        foreach ($files as $file) {
+            $stats['total_size'] += $file['size'];
+            $stats['total_downloads'] += $file['download_count'];
+            $stats['active_share_count'] += $file['active_share_count'];
+        }
+        return ['files' => $files, 'stats' => $stats];
     }
 
     public function stats(): array
@@ -36,25 +58,22 @@ class BoxFileService
         $row = $this->db->query(
             "SELECT COUNT(*) AS file_count,
                     COALESCE(SUM(size_bytes), 0) AS total_size,
-                    COALESCE(SUM(download_count), 0) AS total_downloads
+                    COALESCE(SUM(download_count), 0) AS total_downloads,
+                    (SELECT COUNT(*)
+                     FROM box_shares s
+                     JOIN box_files f ON f.id = s.file_id AND f.deleted_at IS NULL
+                     WHERE s.is_active = 1
+                       AND (s.expires_at IS NULL OR s.expires_at > NOW())
+                       AND (s.max_downloads IS NULL OR s.download_count < s.max_downloads)) AS active_share_count
              FROM box_files
              WHERE deleted_at IS NULL"
-        )->fetch() ?: [];
-
-        $shares = $this->db->query(
-            "SELECT COUNT(*) AS active_share_count
-             FROM box_shares s
-             JOIN box_files f ON f.id = s.file_id AND f.deleted_at IS NULL
-             WHERE s.is_active = 1
-               AND (s.expires_at IS NULL OR s.expires_at > NOW())
-               AND (s.max_downloads IS NULL OR s.download_count < s.max_downloads)"
         )->fetch() ?: [];
 
         return [
             'file_count' => (int)($row['file_count'] ?? 0),
             'total_size' => (int)($row['total_size'] ?? 0),
             'total_downloads' => (int)($row['total_downloads'] ?? 0),
-            'active_share_count' => (int)($shares['active_share_count'] ?? 0),
+            'active_share_count' => (int)($row['active_share_count'] ?? 0),
         ];
     }
 

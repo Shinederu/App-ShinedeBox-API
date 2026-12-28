@@ -41,10 +41,15 @@ $id = $file['id'];
 $path = $service->physicalPath($file);
 expect(count($service->listFiles()) === 1, 'List');
 $share = $service->createShare($id, ['max_downloads' => 1], $auth);
+$listing = $service->listing();
+expect($listing['stats'] === $service->stats() && $listing['stats']['total_size'] === 3
+    && $listing['stats']['active_share_count'] === 1, 'Active listing aggregate');
 $request = $service->getDownloadFileByShare($share['token']);
 $service->recordDownload($request);
 rejects(fn() => $service->recordDownload($request));
 expect($service->stats()['total_downloads'] === 1, 'Download count rollback');
+expect($service->listing()['stats'] === $service->stats()
+    && $service->listing()['stats']['active_share_count'] === 0, 'Exhausted link omitted from aggregate');
 $revoked = $service->createShare($id, [], $auth)['token'];
 $request = $service->getDownloadFileByShare($revoked);
 $service->revokeShare($revoked);
@@ -52,6 +57,9 @@ rejects(fn() => $service->recordDownload($request));
 $live = $service->createShare($id, [], $auth)['token'];
 $service->deleteFile($id);
 expect(count($service->listFiles(true)) === 1 && !$service->listFiles(), 'Trash');
+$empty = ['file_count' => 0, 'total_size' => 0, 'total_downloads' => 0, 'active_share_count' => 0];
+expect($service->listing() === ['files' => [], 'stats' => $empty]
+    && $service->listing(true)['stats'] === $empty, 'Trash and empty listing agree on active counters');
 file_put_contents($path, 'def');
 rejects(fn() => $service->restoreFile($id));
 file_put_contents($path, 'abc');

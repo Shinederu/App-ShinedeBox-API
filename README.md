@@ -464,6 +464,10 @@ https://box.shinederu.ch/s/<token>/<nom-du-fichier>
 - Pas de scan antivirus integre.
 - Pas de temps reel Mercure.
 
+## Liste et compteurs
+
+La liste complète des fichiers actifs calcule le nombre de fichiers, la taille totale, les téléchargements et les liens actifs à partir des mêmes lignes. Une pagination future exigerait un calcul séparé. Dans la corbeille, les compteurs décrivent toujours les fichiers actifs. Les tests PostgreSQL de `tests/database.php` sont inclus dans la suite `tests/postgres.ps1 -PostgresDDL CHEMIN_STRUCTURE_SQL` du dépôt Module-Auth-API.
+
 ## Transition et reprise
 
 Déployer d’abord les services communs ShinedeDatabase et ShinedeSession. L’API requiert le profil PostgreSQL fixe `box` et son montage privé. Les sessions sont lues dans `socle`.

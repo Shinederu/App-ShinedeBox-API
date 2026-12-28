@@ -9,10 +9,7 @@ try {
     rate_limit('list', 120, 60);
 
     $service = new BoxFileService();
-    json_success([
-        'files' => $service->listFiles(($_GET['view'] ?? '') === 'trash'),
-        'stats' => $service->stats(),
-    ]);
+    json_success($service->listing(($_GET['view'] ?? '') === 'trash'));
 } catch (Throwable $exception) {
     handle_api_exception($exception);
 }
