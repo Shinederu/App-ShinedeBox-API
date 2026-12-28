@@ -316,7 +316,7 @@ Variables principales:
 - `AUTH_PORTAL_URL`: portail auth, par defaut `https://shinederu.ch/`.
 - `AUTH_API_BASE`: API Auth, par defaut `https://api.shinederu.ch/auth/`.
 - `UPLOAD_DIR` pointe vers `/var/www/ShinedeBoxStorage/files` en production.
-- `MAX_FILE_MB`: taille maximale par fichier, en MB.
+- `MAX_FILE_MB`: taille maximale en Mio. Le profil de production et le modèle fixent 102 400 Mio, soit 100 Gio (107 374 182 400 octets). Sans réglage, le code conserve son ancien plafond de repli de 20 Gio.
 - `ALLOWED_EXT`: extensions autorisees, `*` pour tout autoriser hors blocage.
 - `BLOCKED_EXT`: extensions interdites, y compris en double extension.
 - `ALLOWED_MIME`: MIME autorises, `*` pour tout MIME detecte non vide.
@@ -493,3 +493,19 @@ Le bilan JSON agrège les compteurs sans nom de fichier. Examiner `eligible` et 
 
 
 Le NAS exécute ce contrôle à 05 h 52, heure de Zurich, dans un conteneur isolé sous l’utilisateur PHP. Le site et la corbeille restent hors du périmètre d’écriture. Le navigateur permet de retrouver un envoi pendant sept jours en sélectionnant à nouveau le même fichier. Pour suspendre le nettoyage, retirer uniquement l’argument `--apply` de la tâche Box. Aucun script de maintenance ne doit être placé sous la racine web.
+
+## Taille des envois et liens
+
+Le site affiche 100 Go par fichier avec des unités binaires. Le client refuse le dépassement avant de lire les blocs. Le serveur vérifie la taille déclarée puis la taille finale. Un envoi de 100 Gio représente 102 400 blocs de 1 Mio. Le plafond par requête PHP n’a donc pas besoin d’atteindre la taille du fichier. Un envoi multipart en une requête reste soumis aux limites HTTP et PHP. La vérification finale et la restauration relisent le fichier pour SHA-256. Le vhost de l’API réserve aux routes Box d’envoi, de restauration et de téléchargement un délai de lecture FastCGI et une limite de temps PHP de 3 600 secondes. Le navigateur conserve son propre délai et ses reprises. Le débit, l’espace disponible et les intermédiaires peuvent limiter les transferts.
+
+Chaque création de partage tire 20 octets aléatoires et les encode en 40 caractères hexadécimaux. Le serveur vérifie l’unicité du jeton. Dans le lien public, le nom visible encodé est indicatif. Un renommage ne change pas le jeton, et la consultation de la page ne consomme pas de téléchargement. Le serveur décompte le téléchargement au début de la transmission. Les liens d’un même fichier ont chacun leur expiration, leur quota et leur révocation.
+
+## Purge de la corbeille après 30 jours
+
+Le NAS lance `box-trash.sh --apply` tous les jours à 05 h 57, heure de Zurich. Le calcul part de la date de mise à la corbeille. Un fichier redevient actif dès sa restauration. Une nouvelle suppression relance les 30 jours. Les transferts temporaires ont leur propre règle de 14 jours.
+
+- Le lanceur de [services-web](../../Docker/Stacks/services-web/README.md) utilise le rôle applicatif Box. Conserver `tools/prune-trash.php` en dehors de la racine web. Sans `--apply`, seuls les compteurs et l’inventaire des opérations en attente sont lus. Examiner `eligible`, `eligible_bytes`, `pending` et `errors`.
+- Sous verrou de ligne, l’outil revérifie la date, le nom de stockage, la taille, le type du fichier et l’absence d’autre référence. Un verrou occupé diffère la purge. La suppression du parent efface en cascade ses liens et son historique de téléchargement. Les octets sont supprimés après validation de la transaction. Les sauvegardes antérieures gardent leur propre rétention.
+- Un reçu privé permet de finir une suppression interrompue. Un fichier encore référencé reste en place. Une identité ou une taille incohérente provoque une erreur. Vérifier le bilan `removed`, `removed_bytes`, `skipped`, `recovered` et `errors`. Aucune suppression générale de fichiers orphelins.
+- Suspendre la tâche avant une reprise, isoler les anciens reçus et contrôler le catalogue restauré avant réactivation. Le retour du code ne récupère pas les fichiers purgés. Suivre le [guide de reprise](../../Docs/ShinedeDocs/site/Reprise.md) pour un instantané antérieur cohérent.
+- Le test `tests/prune-trash.php` utilise les mêmes arguments que `tests/database.php`, sur PostgreSQL local vierge uniquement. Il couvre le seuil de taille déclaré, la concurrence avec la restauration, les cascades et la récupération après interruption.
