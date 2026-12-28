@@ -46,7 +46,8 @@ Ils ne doivent pas etre remplaces par une copie naive depuis DEV.
   validation fichiers et rate limit local.
 - `services/BoxFileService.php`: logique metier fichiers, partages et
   telechargements.
-- `sql/001_box_files.sql`: migration idempotente initiale.
+- `tools/prune-incoming.php` et `tools/verify-storage.php` sont réservés à la maintenance en ligne de commande.
+- `sql/001_box_files.sql` conserve la migration initiale MySQL pour les archives et essais isolés.
 - `.env.example`: modele de configuration sans secret.
 - `AGENTS.md`: consignes de reprise locales.
 
@@ -223,11 +224,7 @@ Modele d'acces actuel:
 
 ## Base de donnees
 
-MySQL 8.4 pendant la transition. PostgreSQL 18 avec les schémas box et socle après bascule.
-
-Migration source:
-
-- `sql/001_box_files.sql`
+La production utilise exclusivement PostgreSQL 18 et la base `ShinedeCore`. Le profil `box` accède aux schémas `box` et `socle`. Le schéma d’installation figure dans `P:\DEV\Docker\Stacks\postgresql\shinede-20261227\structure.sql`. MySQL reste réservé aux archives et aux essais de compatibilité sur des copies isolées.
 
 Tables proprietaires:
 
@@ -308,16 +305,9 @@ constat et attendre une demande explicite.
 
 ## Configuration
 
-Ordre de chargement reel:
+Sous PHP-FPM, le connecteur commun `ShinedeDatabase` impose le profil PostgreSQL `box`. Le fichier privé `/run/secrets/shinede/box.json` est monté en lecture seule. Il associe `ShinedeCore` au rôle `prod_api_box`. Si le montage manque, si le fichier est invalide ou si le profil ne correspond pas, la connexion échoue. Aucun repli vers MySQL n’est possible.
 
-1. `.env` local a l'API (`P:\PROD\API\box\.env` en production).
-2. `.env` de l'API Auth comme fallback pour les credentials DB partages:
-   `P:\PROD\API\auth\.env`.
-3. Fallback equivalent selon la structure montee par Nginx/PHP-FPM, utile quand
-   le chemin runtime est vu depuis `/var/www`.
-
-`.env.example` est seulement un modele sans secret. Il n'est pas charge par le
-runtime.
+Les réglages applicatifs restent dans le fichier `.env` privé de Box. Le modèle `.env.example` ne contient pas de secret et ne doit pas être publié.
 
 Variables principales:
 
@@ -325,30 +315,13 @@ Variables principales:
 - `BOX_API_BASE`: base publique API, par defaut `https://api.shinederu.ch/box`.
 - `AUTH_PORTAL_URL`: portail auth, par defaut `https://shinederu.ch/`.
 - `AUTH_API_BASE`: API Auth, par defaut `https://api.shinederu.ch/auth/`.
-- `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASS`.
-- `BOX_DB_TYPE`, `BOX_DB_HOST`, `BOX_DB_PORT`, `BOX_DB_NAME`, `BOX_DB_USER`,
-  `BOX_DB_PASS` pour surcharger la DB de cette API.
-- `UPLOAD_DIR`: chemin stockage fichiers hors webroot.
+- `UPLOAD_DIR` pointe vers `/var/www/ShinedeBoxStorage/files` en production.
 - `MAX_FILE_MB`: taille maximale par fichier, en MB.
 - `ALLOWED_EXT`: extensions autorisees, `*` pour tout autoriser hors blocage.
 - `BLOCKED_EXT`: extensions interdites, y compris en double extension.
 - `ALLOWED_MIME`: MIME autorises, `*` pour tout MIME detecte non vide.
 
-Compatibilite historique:
-
-- `MQ_DB_*` peut encore etre lu en dernier fallback.
-- Ne pas utiliser `MQ_DB_*` pour une nouvelle configuration ShinedeBox.
-
-Valeurs attendues en production Docker:
-
-```text
-DB_HOST=MySQL
-UPLOAD_DIR=/var/www/ShinedeBoxStorage/files
-```
-
-Depuis le poste Codex Windows, les tests CLI peuvent utiliser l'hote MySQL local
-documente par le workspace si une connexion DB est necessaire. Ne jamais ecrire
-les valeurs secretes dans le repo ou dans une reponse utilisateur.
+En ligne de commande, sans montage des identifiants privés, les tests PostgreSQL isolés peuvent renseigner explicitement `BOX_DB_TYPE=pgsql`, `BOX_DB_HOST`, `BOX_DB_PORT`, `BOX_DB_NAME`, `BOX_DB_USER` et `BOX_DB_PASS`. Ne pas utiliser de données ou de comptes de production pour ces essais.
 
 ## Securite et validation
 
@@ -402,11 +375,7 @@ cd P:\DEV\GitHub\App-ShinedeBox-API
 Get-ChildItem . -Recurse -Filter *.php | % { php -l $_.FullName }
 ```
 
-Verification SQL source:
-
-```powershell
-Get-Content .\sql\001_box_files.sql
-```
+Pour vérifier le nettoyage sur des fichiers fictifs, lancer `php -n tests/prune-incoming.php` dans un environnement isolé avec un répertoire temporaire accessible en écriture. Le test crée son propre espace privé. Il ne charge aucun fichier de configuration et n’ouvre aucune connexion SQL. Sous Linux, il vérifie aussi le refus des liens symboliques.
 
 Smoke HTTP public sans cookie:
 
@@ -450,6 +419,7 @@ Ne pas deployer en routine:
 - `AGENTS.md`
 - `.env.example`
 - `sql/`
+- `tools/`
 - caches
 - tests
 - brouillons
@@ -489,17 +459,33 @@ https://box.shinederu.ch/s/<token>/<nom-du-fichier>
 
 - Bibliotheque commune seulement, pas d'espace prive par utilisateur.
 - Pas de dossiers, tags ou descriptions editables via API publique.
-- Pas de suppression physique automatisee documentee.
+- La maintenance des blocs temporaires ne vide jamais la corbeille et ne supprime aucun fichier publié.
 - Pas de quotas par utilisateur.
 - Pas de scan antivirus integre.
 - Pas de temps reel Mercure.
 
 ## Transition et reprise
 
-Déployer d’abord les services communs ShinedeDatabase et ShinedeSession. L’API sélectionne le profil fixe `box` et conserve MySQL sans montage de secrets PostgreSQL. Les sessions sont lues dans `socle`.
+Déployer d’abord les services communs ShinedeDatabase et ShinedeSession. L’API requiert le profil PostgreSQL fixe `box` et son montage privé. Les sessions sont lues dans `socle`.
 
 Le paramètre `view=trash` de `list.php` liste les fichiers supprimés. `POST delete.php` avec `{id, action: "restore"}` contrôle la taille et le SHA-256, puis invalide les liens sous verrou dans la même transaction que la restauration. La mise en corbeille révoque déjà les liens. Le compte des téléchargements et l’autorisation du lien sont validés ensemble au moment de servir le fichier.
 
-`upload.php` conserve `files[]` et accepte en multipart `upload` (32 chiffres hexadécimaux), `name`, `total`, `offset`, `sha256` et `chunk` (1 Mio, dernier bloc éventuellement plus court). La réponse donne `offset` et, une fois terminé, `file`. Prévoir une limite HTTP et PHP supérieure à 1 Mio et un délai suffisant pour la vérification du fichier final. `UPLOAD_DIR` et le dossier frère `.incoming` doivent être hors webroot, sur le même volume et accessibles en écriture à PHP. Les blocs abandonnés ne sont pas automatiquement purgés.
+`upload.php` conserve `files[]` et accepte en multipart `upload` (32 chiffres hexadécimaux), `name`, `total`, `offset`, `sha256` et `chunk` (1 Mio, dernier bloc éventuellement plus court). La réponse donne `offset` et, une fois terminé, `file`. Prévoir une limite HTTP et PHP supérieure à 1 Mio et un délai suffisant pour la vérification du fichier final. `UPLOAD_DIR` et le dossier frère `.incoming` doivent être hors webroot, sur le même volume et accessibles en écriture à PHP. La reprise d’un transfert après fermeture de l’onglet est possible pendant sept jours dans le même navigateur et sous le même compte, en sélectionnant à nouveau le fichier.
 
-Après restauration d’une ancienne sauvegarde hors ligne, exécuter `sql/restore-postgresql.sql` ou `sql/restore-mysql.sql` avant de réouvrir les routes. Tous les liens sont désactivés car les révocations ultérieures à la sauvegarde sont inconnues. Lors d’une simple copie de migration, comparer les liens à la source sans exécuter ce script. Pour contrôler tous les fichiers, y compris la corbeille, envoyer le tableau JSON des colonnes `storage_path,size_bytes,checksum_sha256` de `box_files` à l’entrée standard de `php tools/verify-storage.php CHEMIN_FILES`. Exiger un code zéro et un nombre de fichiers contrôlés identique au décompte source. Les tests multi-moteurs sont lancés par `App-ShinedeWake-API/tests/database-suite.ps1`.
+Après restauration hors ligne de PostgreSQL, exécuter `sql/restore-postgresql.sql` avant de rouvrir les routes. Le script `sql/restore-mysql.sql` concerne uniquement une ancienne copie MySQL. Tous les liens sont désactivés car les révocations ultérieures à la sauvegarde sont inconnues. Lors d’une simple copie de migration, comparer les liens à la source sans exécuter ce script. Pour contrôler tous les fichiers, y compris la corbeille, envoyer le tableau JSON des colonnes `storage_path,size_bytes,checksum_sha256` de `box_files` à l’entrée standard de `php tools/verify-storage.php CHEMIN_FILES`. Exiger un code zéro et un nombre de fichiers contrôlés identique au décompte source. Les tests multi-moteurs sont lancés par `App-ShinedeWake-API/tests/database-suite.ps1`.
+
+## Nettoyage des fragments abandonnés
+
+L’outil `tools/prune-incoming.php` fonctionne uniquement en CLI, sous le compte `www-data` qui exécute les envois. Le laisser hors de l’API publique. Passer le chemin absolu canonique du dossier `files`, sans barre finale. Le premier appel affiche un aperçu. Seul le second applique les suppressions.
+
+```sh
+php tools/prune-incoming.php /var/www/ShinedeBoxStorage/files
+php tools/prune-incoming.php /var/www/ShinedeBoxStorage/files --apply
+```
+
+Le script parcourt uniquement le premier niveau de `.incoming` à côté de `files`. Il ne consulte aucune table. Il accepte les fichiers ordinaires sans autre lien, nommés par 64 caractères hexadécimaux minuscules suivis de `.part`, dont la dernière écriture remonte à plus de 14 jours. La lecture par une sauvegarde ne prolonge pas ce délai. Le verrou existant `xx.lock` correspond aux deux premiers caractères du nom, comme dans `ChunkUploadService`. Le script demande un verrou exclusif sans attendre, vérifie de nouveau les identités et les dates avant suppression et conserve toujours les verrous. Un lien symbolique, un lien physique supplémentaire ou un verrou manquant empêche la suppression.
+
+Le bilan JSON agrège les compteurs sans nom de fichier. Examiner `eligible` et `eligible_bytes` avant toute activation. Les compteurs `removed` et `removed_bytes` mesurent les suppressions effectives. Les transferts `busy` et `changed` sont laissés en place jusqu’au passage suivant. L’absence de `.incoming` est normale avant le premier transfert. Le code 1 signale un élément suspect (`unsafe`) ou une erreur (`errors`). Le code 64 indique des arguments incorrects. En cas d’anomalie, suspendre la planification et vérifier les droits, les chemins et les verrous. La suppression d’un fragment est définitive et nécessite de recommencer son transfert.
+
+
+Le NAS exécute ce contrôle à 05 h 52, heure de Zurich, dans un conteneur isolé sous l’utilisateur PHP. Le site et la corbeille restent hors du périmètre d’écriture. Le navigateur permet de retrouver un envoi pendant sept jours en sélectionnant à nouveau le même fichier. Pour suspendre le nettoyage, retirer uniquement l’argument `--apply` de la tâche Box. Aucun script de maintenance ne doit être placé sous la racine web.
